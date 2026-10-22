@@ -27,8 +27,14 @@
 #  include <pthread.h>
 #  include <signal.h>
 #  include <limits.h>
+#  include <locale.h>
 #  ifdef __APPLE__
 #    include <mach-o/dyld.h>
+#  endif
+#  ifdef __linux__
+#    include <dirent.h>
+#    include <dlfcn.h>
+#    include <sys/stat.h>
 #  endif
 #  define GL_SILENCE_DEPRECATION
 #  include <GLFW/glfw3.h>
@@ -429,25 +435,147 @@ static int resolve_pkg(void) {
 }
 
 /* Только системные TTF (кириллица). Бандл DejaVu в пакет не кладём. */
-static int find_font(char *out, size_t n) {
-    size_t i;
+#define FONT_CAND_MAX 24
+
+static int font_cand_add(char out[][PATH_MAX_G], int *n, int max, const char *path) {
+    int i;
+    if (!path || !path[0] || !file_exists(path) || *n >= max) return 0;
+    for (i = 0; i < *n; i++) {
+        if (strcmp(out[i], path) == 0) return 0;
+    }
+    snprintf(out[*n], PATH_MAX_G, "%s", path);
+    (*n)++;
+    return 1;
+}
+
+#ifdef __linux__
+static int font_name_score(const char *name) {
+    static const char *prefer[] = {
+        "DejaVuSans.ttf", "NotoSans-Regular.ttf", "LiberationSans-Regular.ttf",
+        "FreeSans.ttf", "Ubuntu-R.ttf", "UbuntuSans-Regular.ttf",
+        "PTSans-Regular.ttf", "PTSans.ttf", NULL
+    };
+    size_t n;
+    int i;
+    if (!name) return 0;
+    for (i = 0; prefer[i]; i++) {
+        if (strcmp(name, prefer[i]) == 0) return 3;
+        if (strstr(name, prefer[i])) return 2;
+    }
+    n = strlen(name);
+    if (n > 4 && (strcmp(name + n - 4, ".ttf") == 0 || strcmp(name + n - 4, ".TTF") == 0)) {
+        if (strstr(name, "Sans") && strstr(name, "Regular") && !strstr(name, "Mono"))
+            return 1;
+    }
+    return 0;
+}
+
+static void scan_font_tree(const char *dir, int depth, char out[][PATH_MAX_G], int *n, int max) {
+    DIR *d;
+    struct dirent *e;
+    if (depth < 0 || !dir || *n >= max) return;
+    d = opendir(dir);
+    if (!d) return;
+    while ((e = readdir(d))) {
+        char full[PATH_MAX_G];
+        struct stat st;
+        if (e->d_name[0] == '.') continue;
+        snprintf(full, sizeof full, "%s/%s", dir, e->d_name);
+        if (stat(full, &st) != 0) continue;
+        if (S_ISDIR(st.st_mode)) {
+            scan_font_tree(full, depth - 1, out, n, max);
+            continue;
+        }
+        if (!S_ISREG(st.st_mode)) continue;
+        if (font_name_score(e->d_name) > 0)
+            font_cand_add(out, n, max, full);
+    }
+    closedir(d);
+}
+
+/* fontconfig с кириллицей в cmap — без -lfontconfig (dlopen). */
+static int find_font_fontconfig(char *out, size_t n) {
+    void *h;
+    void *pat = NULL, *match = NULL, *cs = NULL;
+    unsigned char *file = NULL;
+    int result = 0, ok = 0, i;
+    static const char *families[] = {
+        "DejaVu Sans", "Noto Sans", "Liberation Sans", "FreeSans",
+        "Ubuntu", "PT Sans", "sans-serif", NULL
+    };
+    int (*fc_init)(void);
+    void *(*fc_pattern_create)(void);
+    int (*fc_pattern_add_string)(void *, const char *, const unsigned char *);
+    void *(*fc_charset_create)(void);
+    int (*fc_charset_add_char)(void *, unsigned int);
+    int (*fc_pattern_add_charset)(void *, const char *, const void *);
+    void (*fc_charset_destroy)(void *);
+    void (*fc_config_substitute)(void *, void *, int);
+    void (*fc_default_substitute)(void *);
+    void *(*fc_font_match)(void *, void *, int *);
+    int (*fc_pattern_get_string)(const void *, const char *, int, unsigned char **);
+    void (*fc_pattern_destroy)(void *);
+
+    h = dlopen("libfontconfig.so.1", RTLD_LAZY);
+    if (!h) return 0;
+    fc_init = (int (*)(void))dlsym(h, "FcInit");
+    fc_pattern_create = (void *(*)(void))dlsym(h, "FcPatternCreate");
+    fc_pattern_add_string = (int (*)(void *, const char *, const unsigned char *))dlsym(h, "FcPatternAddString");
+    fc_charset_create = (void *(*)(void))dlsym(h, "FcCharSetCreate");
+    fc_charset_add_char = (int (*)(void *, unsigned int))dlsym(h, "FcCharSetAddChar");
+    fc_pattern_add_charset = (int (*)(void *, const char *, const void *))dlsym(h, "FcPatternAddCharSet");
+    fc_charset_destroy = (void (*)(void *))dlsym(h, "FcCharSetDestroy");
+    fc_config_substitute = (void (*)(void *, void *, int))dlsym(h, "FcConfigSubstitute");
+    fc_default_substitute = (void (*)(void *))dlsym(h, "FcDefaultSubstitute");
+    fc_font_match = (void *(*)(void *, void *, int *))dlsym(h, "FcFontMatch");
+    fc_pattern_get_string = (int (*)(const void *, const char *, int, unsigned char **))dlsym(h, "FcPatternGetString");
+    fc_pattern_destroy = (void (*)(void *))dlsym(h, "FcPatternDestroy");
+    if (!fc_init || !fc_pattern_create || !fc_pattern_add_string || !fc_charset_create ||
+        !fc_charset_add_char || !fc_pattern_add_charset || !fc_charset_destroy ||
+        !fc_config_substitute || !fc_default_substitute || !fc_font_match ||
+        !fc_pattern_get_string || !fc_pattern_destroy)
+        goto done;
+    if (!fc_init()) goto done;
+
+    for (i = 0; families[i]; i++) {
+        pat = fc_pattern_create();
+        if (!pat) break;
+        fc_pattern_add_string(pat, "family", (const unsigned char *)families[i]);
+        fc_pattern_add_string(pat, "fontformat", (const unsigned char *)"TrueType");
+        cs = fc_charset_create();
+        if (cs) {
+            fc_charset_add_char(cs, 0x0410); /* А */
+            fc_pattern_add_charset(pat, "charset", cs);
+            fc_charset_destroy(cs);
+            cs = NULL;
+        }
+        fc_config_substitute(NULL, pat, 0); /* FcMatchPattern */
+        fc_default_substitute(pat);
+        match = fc_font_match(NULL, pat, &result);
+        fc_pattern_destroy(pat);
+        pat = NULL;
+        if (!match) continue;
+        file = NULL;
+        /* FcResultMatch == 0 */
+        if (fc_pattern_get_string(match, "file", 0, &file) == 0 && file && file[0]) {
+            snprintf(out, n, "%s", (const char *)file);
+            ok = 1;
+        }
+        fc_pattern_destroy(match);
+        match = NULL;
+        if (ok) break;
+    }
+done:
+    dlclose(h);
+    return ok;
+}
+#endif
+
+static int collect_fonts(char out[][PATH_MAX_G], int max) {
+    int n = 0;
 #ifdef _WIN32
-    char windir[PATH_MAX_G];
-    char sysfonts[8][PATH_MAX_G];
-    const char *paths[9];
-    DWORD wlen = GetEnvironmentVariableA("WINDIR", windir, (DWORD)sizeof windir);
-    if (!wlen || wlen >= sizeof windir)
-        snprintf(windir, sizeof windir, "C:\\Windows");
-    snprintf(sysfonts[0], sizeof sysfonts[0], "%s\\Fonts\\segoeui.ttf", windir);
-    snprintf(sysfonts[1], sizeof sysfonts[1], "%s\\Fonts\\arial.ttf", windir);
-    snprintf(sysfonts[2], sizeof sysfonts[2], "%s\\Fonts\\tahoma.ttf", windir);
-    snprintf(sysfonts[3], sizeof sysfonts[3], "%s\\Fonts\\consola.ttf", windir);
-    snprintf(sysfonts[4], sizeof sysfonts[4], "%s\\Fonts\\cour.ttf", windir);
-    snprintf(sysfonts[5], sizeof sysfonts[5], "%s\\Fonts\\CascadiaMono.ttf", windir);
-    snprintf(sysfonts[6], sizeof sysfonts[6], "%s\\Fonts\\cascadiamono.ttf", windir);
-    snprintf(sysfonts[7], sizeof sysfonts[7], "%s\\Fonts\\lucon.ttf", windir);
-    for (i = 0; i < 8; i++) paths[i] = sysfonts[i];
-    paths[8] = NULL;
+    (void)out; (void)max;
+    return 0;
 #elif defined(__APPLE__)
     const char *paths[] = {
         "/System/Library/Fonts/Supplemental/Arial Unicode.ttf",
@@ -461,28 +589,53 @@ static int find_font(char *out, size_t n) {
         "/System/Library/Fonts/Supplemental/Andale Mono.ttf",
         NULL
     };
+    int i;
+    for (i = 0; paths[i]; i++)
+        font_cand_add(out, &n, max, paths[i]);
 #else
-    const char *paths[] = {
-        "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
-        "/usr/share/fonts/TTF/DejaVuSans.ttf",
-        "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
-        "/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf",
-        "/usr/share/fonts/opentype/noto/NotoSans-Regular.ttf",
-        "/usr/share/fonts/truetype/freefont/FreeSans.ttf",
-        "/usr/share/fonts/truetype/ubuntu/Ubuntu-R.ttf",
-        "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf",
-        "/usr/share/fonts/truetype/liberation/LiberationMono-Regular.ttf",
-        NULL
-    };
-#endif
-    for (i = 0; paths[i]; i++) {
-        if (file_exists(paths[i])) {
-            snprintf(out, n, "%s", paths[i]);
-            return 1;
+    {
+        char fc[PATH_MAX_G];
+        const char *home;
+        char userdir[PATH_MAX_G];
+        const char *paths[] = {
+            "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+            "/usr/share/fonts/TTF/DejaVuSans.ttf",
+            "/usr/share/fonts/dejavu/DejaVuSans.ttf",
+            "/usr/share/fonts/dejavu-sans-fonts/DejaVuSans.ttf",
+            "/usr/share/fonts/ttf/dejavu/DejaVuSans.ttf",
+            "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
+            "/usr/share/fonts/truetype/liberation2/LiberationSans-Regular.ttf",
+            "/usr/share/fonts/liberation-sans/LiberationSans-Regular.ttf",
+            "/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf",
+            "/usr/share/fonts/opentype/noto/NotoSans-Regular.ttf",
+            "/usr/share/fonts/google-noto/NotoSans-Regular.ttf",
+            "/usr/share/fonts/google-noto-sans-fonts/NotoSans-Regular.ttf",
+            "/usr/share/fonts/noto/NotoSans-Regular.ttf",
+            "/usr/share/fonts/truetype/freefont/FreeSans.ttf",
+            "/usr/share/fonts/gnu-free/FreeSans.ttf",
+            "/usr/share/fonts/truetype/ubuntu/Ubuntu-R.ttf",
+            "/usr/share/fonts/truetype/ubuntu/UbuntuSans-Regular.ttf",
+            "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf",
+            "/usr/share/fonts/truetype/liberation/LiberationMono-Regular.ttf",
+            NULL
+        };
+        int i;
+        if (find_font_fontconfig(fc, sizeof fc))
+            font_cand_add(out, &n, max, fc);
+        for (i = 0; paths[i]; i++)
+            font_cand_add(out, &n, max, paths[i]);
+        scan_font_tree("/usr/share/fonts", 4, out, &n, max);
+        scan_font_tree("/usr/local/share/fonts", 3, out, &n, max);
+        home = getenv("HOME");
+        if (home && home[0]) {
+            snprintf(userdir, sizeof userdir, "%s/.local/share/fonts", home);
+            scan_font_tree(userdir, 3, out, &n, max);
+            snprintf(userdir, sizeof userdir, "%s/.fonts", home);
+            scan_font_tree(userdir, 3, out, &n, max);
         }
     }
-    out[0] = 0;
-    return 0;
+#endif
+    return n;
 }
 
 /* ---------- event queue (worker → UI) ---------- */
@@ -1763,6 +1916,7 @@ int main(int argc, char **argv) {
     (void)argc;
     (void)argv;
     signal(SIGPIPE, SIG_IGN);
+    setlocale(LC_ALL, "");
 
     gui_init_common();
 
@@ -1799,7 +1953,8 @@ int main(int argc, char **argv) {
         struct nk_font_atlas *atlas;
         struct nk_font_config cfg;
         struct nk_font *font = NULL;
-        char fontpath[PATH_MAX_G];
+        char cands[FONT_CAND_MAX][PATH_MAX_G];
+        int nc, i;
         static const nk_rune ranges[] = {
             0x0020, 0x00FF,
             0x0400, 0x052F,
@@ -1809,21 +1964,23 @@ int main(int argc, char **argv) {
             0x2300, 0x23FF,
             0x2500, 0x25FF,
             0x2600, 0x26FF,
+            0x2710, 0x27BF,
             0
         };
 
         cfg = nk_font_config(18.0f);
         cfg.range = ranges;
+        nc = collect_fonts(cands, FONT_CAND_MAX);
         nk_glfw3_font_stash_begin(&atlas);
-        if (find_font(fontpath, sizeof fontpath)) {
-            font = nk_font_atlas_add_from_file(atlas, fontpath, 18.0f, &cfg);
-            if (font)
-                log_add("font", fontpath);
-            else
-                log_add("font", "файл есть, но не загрузился — ASCII fallback");
-        } else {
-            log_add("font", "нет TTF — системный mono / кириллица может быть недоступна");
+        for (i = 0; i < nc; i++) {
+            font = nk_font_atlas_add_from_file(atlas, cands[i], 18.0f, &cfg);
+            if (font) {
+                log_add("font", cands[i]);
+                break;
+            }
         }
+        if (!font)
+            log_add("font", "нет TTF с кириллицей — будет ASCII fallback");
         nk_glfw3_font_stash_end();
         if (font)
             nk_style_set_font(ctx, &font->handle);

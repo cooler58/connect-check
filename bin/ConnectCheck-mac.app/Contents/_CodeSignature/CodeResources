@@ -10,7 +10,7 @@
 		</data>
 		<key>Resources/resources.conf</key>
 		<data>
-		xuWnn2dqWtWuW9TOLOOdX+uUr8I=
+		atact/mEMEvhiUAreIPDdsooq20=
 		</data>
 	</dict>
 	<key>files2</key>
@@ -19,19 +19,19 @@
 		<dict>
 			<key>cdhash</key>
 			<data>
-			u+MebuT+9uH6RXN2G9X3mpG0nxs=
+			Jkgy+9PWuAqTorpjXQdjDhITIgw=
 			</data>
 			<key>requirement</key>
-			<string>cdhash H"bbe31e6ee4fef6e1fa4573761bd5f79a91b49f1b"</string>
+			<string>cdhash H"264832fbd3d6b80a93a2ba635d07630e1213220c"</string>
 		</dict>
 		<key>MacOS/libglfw.3.dylib</key>
 		<dict>
 			<key>cdhash</key>
 			<data>
-			2qH5bIfIRvoXTlsXqs3h7txcYe0=
+			kIhsMjS+y2q7YRuN1TcxhFeFo0A=
 			</data>
 			<key>requirement</key>
-			<string>cdhash H"daa1f96c87c846fa174e5b17aacde1eedc5c61ed"</string>
+			<string>cdhash H"90886c3234becb6abb611b8dd53731845785a340"</string>
 		</dict>
 		<key>Resources/AppIcon.icns</key>
 		<dict>
@@ -44,7 +44,7 @@
 		<dict>
 			<key>hash2</key>
 			<data>
-			28BnBcF3Ph1UQ0mcIoNANB6UCL1uJaMHltfHGYppSnA=
+			LHUu8x7VbvZuGiP1URjn3//mBILqcXWe3x3keUTn/So=
 			</data>
 		</dict>
 	</dict>
