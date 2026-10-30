@@ -4,6 +4,13 @@
 
 ## [Unreleased]
 
+## [1.8.3] — 2026-10-30
+
+### Added
+- Проверки публичных адресов: Marketplace API Wildberries, ЕИС Закупки,
+  Telegram Bot API и t.me, FreeScout, серверы обновлений MikroTik и ISPsystem,
+  Kamatera.
+
 ## [1.8.2] — 2026-10-22
 
 ### Fixed
