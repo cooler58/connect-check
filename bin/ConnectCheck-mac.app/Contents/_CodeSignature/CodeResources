@@ -10,7 +10,7 @@
 		</data>
 		<key>Resources/resources.conf</key>
 		<data>
-		YSu2OJdr5CfeYAbvzmIvEIfE1hs=
+		IXfjzV3rz5jmKvVolhXduNdAerE=
 		</data>
 	</dict>
 	<key>files2</key>
@@ -19,10 +19,10 @@
 		<dict>
 			<key>cdhash</key>
 			<data>
-			OrqzZVtfBH6TGsy9+7PA/EgFXWQ=
+			bqewf92L4oSuI5qjjnuVyVmJQsw=
 			</data>
 			<key>requirement</key>
-			<string>cdhash H"3abab3655b5f047e931accbdfbb3c0fc48055d64"</string>
+			<string>cdhash H"6ea7b07fdd8be284ae239aa38e7b95c9598942cc"</string>
 		</dict>
 		<key>MacOS/libglfw.3.dylib</key>
 		<dict>
@@ -44,7 +44,7 @@
 		<dict>
 			<key>hash2</key>
 			<data>
-			6HoUYs0fB/u4t5bfZ1H779lR8N9RVXcXeAu29Uoq8IE=
+			41ll5fKTODGWrYo6L8DY6rYr+iLNN9dKjUPCFr0D/P0=
 			</data>
 		</dict>
 	</dict>

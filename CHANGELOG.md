@@ -4,6 +4,13 @@
 
 ## [Unreleased]
 
+## [1.8.4] — 2026-11-02
+
+### Added
+- Репозитории / обновления: API и CDN скачивания приложений Google Play
+  (`android.clients.google.com`, `play-fe.googleapis.com`, `play.googleapis.com`,
+  ребро `*.gvt1.com`). Витрина `play.google.com` по-прежнему в зарубежных ресурсах.
+
 ## [1.8.3] — 2026-10-30
 
 ### Added

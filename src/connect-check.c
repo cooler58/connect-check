@@ -4710,10 +4710,18 @@ static void resources_load_defaults(void) {
         {"Apple mesu", "https://mesu.apple.com/assets/"},
         {"Apple configuration",
          "https://configuration.apple.com/configurations/internetservices/configuration.plist"},
-        /* --- Android / Google --- */
+        /* --- Android / Google ---
+         * Витрина play.google.com — в significant. APK: fdfe/delivery →
+         * play.googleapis.com и узлы *.gvt1.com. 400/401 без токена = хост жив.
+         * Файл на gvt1 — маленький объект той же CDN (~440 КБ), не APK. */
         {"Android repository XML", "https://dl.google.com/android/repository/repository2-1.xml"},
         {"Google update service", "https://update.googleapis.com/service/update2"},
         {"Chrome updates (Omaha)", "https://update.googleapis.com/chrome"},
+        {"Google Play API", "https://android.clients.google.com/fdfe/delivery"},
+        {"Google Play API (play-fe)", "https://play-fe.googleapis.com/fdfe/delivery"},
+        {"Google Play download", "https://play.googleapis.com/download/by-token/download"},
+        {"Google Play CDN (gvt1)",
+         "https://redirector.gvt1.com/edgedl/chrome/dict/en-us-8-0.bdic"},
         /* --- контейнеры / язык. экосистемы --- */
         {"Docker Hub registry", "https://registry-1.docker.io/v2/"},
         {"Docker Hub auth", "https://auth.docker.io/token"},
@@ -8677,7 +8685,7 @@ static int diagnose_core(void) {
     if (g_nupdates > 0 &&
         stage_begin("Репозитории / обновления",
                     "Зеркала Debian/Ubuntu/Fedora/Arch…, Windows Update, Apple, Android, "
-                    "Docker/npm/PyPI/Homebrew/Flathub")) {
+                    "CDN Google Play, Docker/npm/PyPI/Homebrew/Flathub")) {
         int nh = g_nupdates;
         int nfail = 0;
         Check *houts = (Check *)calloc((size_t)nh, sizeof(Check));
@@ -8694,12 +8702,13 @@ static int diagnose_core(void) {
         free(houts);
         if (nfail >= 5)
             add_finding("warning", "Много сбоев репозиториев / обновлений",
-                        "Недоступны сразу несколько зеркал Linux или точек обновления ОС — "
-                        "возможен фильтр CDN/foreign AS или проблема исходящего HTTPS.");
+                        "Недоступны сразу несколько зеркал Linux или точек обновления "
+                        "(в том числе CDN Google Play) — возможен фильтр CDN/foreign AS "
+                        "или проблема исходящего HTTPS.");
         else if (nfail >= 2)
             add_finding("info", "Частичные сбои репозиториев / обновлений",
-                        "Часть зеркал или update-CDN не отвечает — проверьте локальные "
-                        "sources.list / зеркала и доступ к Windows/Apple update.");
+                        "Часть зеркал или update-CDN не отвечает — смотрите строки этапа: "
+                        "зеркала Linux, Windows/Apple update и CDN Google Play.");
         stage_done();
     }
 
