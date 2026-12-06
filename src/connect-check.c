@@ -743,6 +743,13 @@ static void dpi_l425_run(const char *host, int *tcp_ok, int *hello_rc,
         net_sock_close(s);
         return;
     }
+    /* Тишина после ClientHello — не «сессия жива». send() следующих байт
+       успешен локально (буфер ядра), RST нет, и 40 extra выглядят как L4-OK.
+       Это другой тип: рукопожатие есть, первый пакет с данными не возвращается. */
+    if (*hello_rc == 0) {
+        net_sock_close(s);
+        return;
+    }
     for (i = 0; i < DPI_L425_EXTRA; i++) {
         b = (char)(0x17);
         n = send(s, &b, 1, NET_SEND_FLAGS);
@@ -761,6 +768,24 @@ static void dpi_l425_run(const char *host, int *tcp_ok, int *hello_rc,
         }
     }
     net_sock_close(s);
+}
+
+/*
+ * Обмен данными, не connect().
+ * 1 = пришла TLS-запись (ServerHello или alert — пакет дошёл),
+ * 0 = TCP есть, на ClientHello ни байта и нет RST,
+ * -1 = RST/close, -2 = send fail, -3 = TCP не открылся.
+ * Alert считается успехом: заглушка на пустом адресе отвечает отказом, если путь открыт.
+ */
+static int dpi_first_byte(const char *host, const char *sni, int timeout_ms) {
+    net_sock s;
+    int rc;
+
+    s = tcp_connect_sock(host, 443, timeout_ms);
+    if (s == NET_SOCK_BAD) return -3;
+    rc = tls_clienthello_sni_ex(s, sni, timeout_ms);
+    net_sock_close(s);
+    return rc;
 }
 
 static int dpi_tls_to_ip(const char *ip, const char *sni, int timeout_ms) {
@@ -6041,8 +6066,10 @@ static void write_html(void) {
         "<li><strong>Почта</strong> — веб-интерфейсы и SMTP/IMAP/POP3 (баннер или TLS на :587/:465/:993/:995).</li>"
         "<li><strong>Умный дом / IoT</strong> — облака и MQTT (:443 / :8883); браузер может жить, а Tuya/Алиса — нет.</li>"
         "<li><strong>Игры / AI / Видео</strong> — отдельные контуры (Battle.net, LLM API, видеохостинги РФ).</li>"
-        "<li><strong>DPI</strong> — порты, DoH/DoT, SNI vs IP, L4-25 (лимит пакетов сессии), QUIC. "
-        "В выводе «Тип ограничения»: SNI-фильтр, IP/CIDR, L4-25, QUIC drop, порт-фильтр. "
+        "<li><strong>DPI</strong> — порты, DoH/DoT, SNI vs IP, L4-25 (лимит пакетов сессии), "
+        "первый байт (TCP есть, на ClientHello тишина), QUIC. "
+        "В выводе «Тип ограничения»: SNI-фильтр, IP/CIDR, L4-25, первый байт, QUIC drop, порт-фильтр. "
+        "Открытый порт без ответных байт — не «хост жив». "
         "Живой HTTPS к ya.ru не значит, что MQTT/QUIC/DoH тоже живы.</li>"
         "<li><strong>DNS-прогон</strong> — массовый резолв через DNS РФ и публичные резолверы.</li>"
         "<li><strong>Время / синхронизация</strong> — системные часы, NTP (метка из пакета, не только UDP/123) "
@@ -6211,8 +6238,9 @@ static void check_ru_fill(Check *out, const char *cat, const char *name, const c
                  fb[0] ? " · " : "", fb);
         if (tcp_ok) {
             snprintf(hint, sizeof hint,
-                     "%s%sHTTP(S)-проба не ответила, но TCP :80/:443 открыт — "
-                     "скорее DPI/TLS/маршрут HTTP, не полный блок хоста.",
+                     "%s%sHTTP(S)-проба не ответила, но TCP открылся. Порт «открыт» не значит, "
+                     "что данные ходят: первый пакет после рукопожатия мог пропасть "
+                     "(этап DPI, «Первый байт»).",
                      note && note[0] ? note : "", note && note[0] ? " " : "");
             check_set(out, cat, name, "warn", detail, hint, ip, url, spoiler);
             /* не считаем fail ресурса для finding */
@@ -6531,7 +6559,8 @@ static void https_res_job(int idx, void *v) {
                  fb[0] ? " · " : "", fb);
         if (tcp_ok) {
             check_set(&ctx->outs[idx], ctx->cat, ctx->items[idx].name, "warn", detail,
-                      "HTTPS-проба не ответила, но TCP :80/:443 открыт — DPI/TLS, не полный блок.",
+                      "TCP открылся, ответа нет. Порт «открыт» не значит, что данные ходят: "
+                      "первый пакет после рукопожатия мог пропасть (этап DPI, «Первый байт»).",
                       ip, ctx->items[idx].url, 0);
         } else {
             check_set(&ctx->outs[idx], ctx->cat, ctx->items[idx].name, "fail", detail,
@@ -6582,7 +6611,8 @@ static void video_job(int idx, void *v) {
                  fb[0] ? " · " : "", fb);
         if (tcp_ok) {
             check_set(&ctx->outs[idx], "Видео", g_video[idx].name, "warn", detail,
-                      "HTTP(S) к сайту/видео не прошёл, но TCP :80/:443 открыт.",
+                      "TCP открылся, ответа нет. Порт «открыт» не значит, что данные ходят: "
+                      "первый пакет после рукопожатия мог пропасть (этап DPI, «Первый байт»).",
                       ip, g_video[idx].home, 0);
         } else {
             check_set(&ctx->outs[idx], "Видео", g_video[idx].name, "fail", detail,
@@ -6807,6 +6837,16 @@ static void l425_job(int idx, void *v) {
         return;
     }
     how = dpi_tls_how(hello);
+    if (hello == 0) {
+        st = ctx->expected_ru[idx] ? "info" : "warn";
+        snprintf(detail, sizeof detail, "TCP есть, на ClientHello 0 байт");
+        snprintf(hint, sizeof hint, "%s",
+                 "Рукопожатие прошло, ни ServerHello, ни TLS alert, ни RST. "
+                 "Это не L4-25 (там сессия рвётся после десятка пакетов) "
+                 "и не блок по IP (не прошёл бы SYN). Проверка порта сказала бы «открыто».");
+        check_set(&ctx->outs[idx], "DPI", ctx->names[idx], st, detail, hint, ip, url, 0);
+        return;
+    }
     if (hello == -1 && extra == 0) {
         st = ctx->expected_ru[idx] ? "info" : "warn";
         snprintf(detail, sizeof detail, "обрыв на ClientHello (%s)", how);
@@ -6836,6 +6876,68 @@ static void l425_job(int idx, void *v) {
              extra, DPI_L425_EXTRA, how, cut ? " · обрыв" : "");
     st = ctx->expected_ru[idx] ? "info" : "warn";
     check_set(&ctx->outs[idx], "DPI", ctx->names[idx], st, detail, "", ip, url, 0);
+}
+
+typedef struct {
+    Check *outs;
+    int *rc;
+    const char **names;
+    const char **hosts;
+    const char **sni;
+    int *is_canary;
+} FirstByteCtx;
+
+static void first_byte_job(int idx, void *v) {
+    FirstByteCtx *ctx = (FirstByteCtx *)v;
+    char ip[64], url[160], detail[STR], hint[STR];
+    int rc;
+    const char *st;
+
+    ip[0] = 0;
+    dns_resolve(ctx->hosts[idx], ip, sizeof ip);
+    snprintf(url, sizeof url, "https://%s/", ctx->hosts[idx]);
+    rc = dpi_first_byte(ctx->hosts[idx], ctx->sni[idx], 2500);
+    ctx->rc[idx] = rc;
+    if (rc == -3) {
+        st = ctx->is_canary[idx] ? "info" : "warn";
+        snprintf(detail, sizeof detail, "TCP :443 нет");
+        snprintf(hint, sizeof hint, "%s",
+                 ctx->is_canary[idx]
+                     ? "Канарка не открыла TCP. Это не срез первого байта: "
+                       "либо заглушку сняли, либо не проходит уже SYN."
+                     : "Контроль не открыл TCP — с канаркой сравнивать нечего.");
+        check_set(&ctx->outs[idx], "DPI", ctx->names[idx], st, detail, hint,
+                  ip[0] ? ip : NULL, url, 0);
+        return;
+    }
+    if (rc == 1) {
+        snprintf(detail, sizeof detail, "TCP есть, пришла TLS-запись");
+        snprintf(hint, sizeof hint, "%s",
+                 ctx->is_canary[idx]
+                     ? "Заглушка ответила (сертификат или alert) — первый пакет с данными до этого адреса доходит."
+                     : "Контроль получил ответ на ClientHello.");
+        check_set(&ctx->outs[idx], "DPI", ctx->names[idx], "ok", detail, hint,
+                  ip[0] ? ip : NULL, url, 0);
+        return;
+    }
+    if (rc == 0) {
+        snprintf(detail, sizeof detail, "TCP есть, на ClientHello 0 байт");
+        snprintf(hint, sizeof hint, "%s",
+                 ctx->is_canary[idx]
+                     ? "Рукопожатие есть, ни байта назад и нет RST. Если контроль ya.ru "
+                       "в этой же пробе получил TLS — режется первый пакет к этому адресу. "
+                       "Проверка порта сказала бы «открыто»."
+                     : "Контроль сам молчит — по канарке тип не ставим.");
+        check_set(&ctx->outs[idx], "DPI", ctx->names[idx], "warn", detail, hint,
+                  ip[0] ? ip : NULL, url, 0);
+        return;
+    }
+    snprintf(detail, sizeof detail, "обрыв на ClientHello (%s)", dpi_tls_how(rc));
+    snprintf(hint, sizeof hint, "%s",
+             "RST или обрыв сессии — это не тихий срез первого пакета.");
+    st = ctx->is_canary[idx] ? "info" : "warn";
+    check_set(&ctx->outs[idx], "DPI", ctx->names[idx], st, detail, hint,
+              ip[0] ? ip : NULL, url, 0);
 }
 
 typedef struct {
@@ -7787,13 +7889,14 @@ static int diagnose_core(void) {
     }
 
     /* DPI */
-    if (stage_begin("DPI", "Служебные порты, DoH, SNI/IP, L4-25, QUIC")) {
+    if (stage_begin("DPI", "Служебные порты, DoH, SNI/IP, L4-25, первый байт, QUIC")) {
         char dpi_fail[40][64];
         int ndpi = 0;
         int classify_doh_fail = 0, classify_doh_ok = 0;
         int classify_sni_fail = 0, classify_quic_ok = 0, classify_quic_ran = 0;
         int classify_l425 = 0, classify_l425_ru = 0;
         int classify_sniip = 0, classify_sniip_ru = 0, classify_cidr = 0;
+        int classify_datadrop = 0;
         struct { const char *name, *host; int port; int expect_open; } dpi[] = {
             {"HTTPS 1.1.1.1:443", "1.1.1.1", 443, 1},
             {"HTTPS ya.ru:443", "ya.ru", 443, 1},
@@ -7806,7 +7909,7 @@ static int diagnose_core(void) {
             {"XMPP xmpp.org:5222", "xmpp.org", 5222, 0},
         };
         int n = (int)(sizeof dpi / sizeof dpi[0]);
-        int dpi_total = n + 2 + 4 + 6 + 3 + 3; /* ports + DoH + SNI + QUIC + L4-25 + SNI/IP */
+        int dpi_total = n + 2 + 4 + 6 + 3 + 3 + 2; /* ports + DoH + SNI + QUIC + L4-25 + SNI/IP + первый байт */
         int step = 0;
         int dot_open = 0;
         {
@@ -8103,10 +8206,56 @@ static int diagnose_core(void) {
             free(eru); free(ctrl); free(names); free(hosts);
         }
 
+        /* Первый байт: connect() недостаточен. Канарка 9.247.195.254 отвечает
+           TLS alert, если ClientHello дошёл; тишина при живом ya.ru — срез данных. */
+        {
+            struct {
+                const char *name, *host, *sni;
+                int is_canary;
+            } fbh[] = {
+                {"Первый байт · ya.ru", "ya.ru", "ya.ru", 0},
+                {"Первый байт · 9.247.195.254", "9.247.195.254", "atlas.redline.ac", 1},
+            };
+            int nf = (int)(sizeof fbh / sizeof fbh[0]);
+            Check *outs = (Check *)calloc((size_t)nf, sizeof(Check));
+            int *rc = (int *)calloc((size_t)nf, sizeof(int));
+            int *can = (int *)calloc((size_t)nf, sizeof(int));
+            const char **names = (const char **)calloc((size_t)nf, sizeof(char *));
+            const char **hosts = (const char **)calloc((size_t)nf, sizeof(char *));
+            const char **snis = (const char **)calloc((size_t)nf, sizeof(char *));
+            if (outs && rc && can && names && hosts && snis) {
+                FirstByteCtx fctx;
+                for (i = 0; i < nf; i++) {
+                    names[i] = fbh[i].name;
+                    hosts[i] = fbh[i].host;
+                    snis[i] = fbh[i].sni;
+                    can[i] = fbh[i].is_canary;
+                    rc[i] = -3;
+                }
+                fctx.outs = outs; fctx.rc = rc; fctx.names = names;
+                fctx.hosts = hosts; fctx.sni = snis; fctx.is_canary = can;
+                run_parallel(nf, opt_jobs, first_byte_job, &fctx, "первый байт");
+                step += nf;
+                for (i = 0; i < nf; i++)
+                    add_check_from(&outs[i]);
+                if (rc[0] == 1 && rc[1] == 0)
+                    classify_datadrop = 1;
+            }
+            free(outs); free(rc); free(can); free(names); free(hosts); free(snis);
+        }
+
         {
             char typ[256], tx[LONGSTR];
             const char *st;
             typ[0] = 0;
+            if (classify_datadrop) {
+                add_finding("warning", "Тип ограничения: первый байт",
+                            "TCP до 9.247.195.254 открывается, на ClientHello не приходит ни байта "
+                            "(ни сертификата, ни TLS alert) и нет RST. Контроль ya.ru в той же пробе "
+                            "ответ получает. Проверка порта сказала бы «открыто». Это не L4-25: "
+                            "там первые пакеты проходят, сессия рвётся позже. Канарка — чужая заглушка "
+                            "на пустом адресе, не ваш сервер. Не обход — только тип.");
+            }
             if (classify_l425) {
                 snprintf(typ, sizeof typ, "L4-25 (лимит пакетов сессии)");
                 snprintf(tx, sizeof tx,
@@ -8140,12 +8289,21 @@ static int diagnose_core(void) {
                 add_finding("info", "Тип ограничения: отдельные сервисы", tx);
             } else if (classify_doh_fail && dot_open > 0) {
                 snprintf(typ, sizeof typ, "DoH режется, DoT жив");
+            } else if (classify_datadrop) {
+                snprintf(typ, sizeof typ, "первый байт (TCP есть, данных нет)");
             } else {
                 snprintf(typ, sizeof typ, "явного DPI-типа нет");
             }
-            st = (classify_l425 || classify_sniip || classify_cidr || ndpi >= 2) ? "warn" : "ok";
+            if (classify_datadrop && !strstr(typ, "первый байт")) {
+                size_t used = strlen(typ);
+                if (used + 40 < sizeof typ)
+                    snprintf(typ + used, sizeof typ - used, " · первый байт");
+            }
+            st = (classify_l425 || classify_sniip || classify_cidr || ndpi >= 2 ||
+                  classify_datadrop) ? "warn" : "ok";
             add_check("DPI", "Тип ограничения", st, typ,
-                      "Сводка по SNI/IP, L4-25, QUIC, портам и DoH/DoT. Не обход — только тип.");
+                      "Сводка по SNI/IP, L4-25, первому байту, QUIC, портам и DoH/DoT. "
+                      "Не обход — только тип.");
         }
 
         (void)step;
