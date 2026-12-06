@@ -4,6 +4,19 @@
 
 ## [Unreleased]
 
+## [1.9.1] — 2026-12-06
+
+### Added
+- Игры и популярные сервисы по мониторингу [detector404.ru](https://detector404.ru/):
+  PUBG / Mobile, Valorant, LoL, Fortnite, 4game / Warface, STANDOFF 2,
+  Brawl Stars / Clash, Mobile Legends, Free Fire, Rust, Warframe, DbD,
+  PoE, osu!, DonationAlerts, FunPay / GGSel / Playerok, Rockstar,
+  COD, Zenless, STALCRAFT, Marvel Rivals, Delta Force, Hunt, ARC Raiders,
+  The Finals, DayZ, FACEIT, Crunchyroll, Яндекс Игры и др.
+- Популярные: Boosty, AliExpress, Lamoda, Ситилинк, PlayGround;
+  зарубежные TikTok / Reddit (ожидаемый блок), Netflix, Spotify, LinkedIn,
+  Pinterest, Viber.
+
 ## [1.9.0] — 2026-12-06
 
 ### Added
